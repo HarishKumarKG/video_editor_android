@@ -1,12 +1,14 @@
 package com.harish.videoeditor.editor
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.TextureView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.image.ImageOutput
 import com.harish.videoeditor.domain.edit.Timeline
 import com.harish.videoeditor.domain.model.Filter
 import com.harish.videoeditor.domain.model.Project
@@ -49,10 +51,24 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
     private val _clipIndex = MutableStateFlow(0)
     val clipIndex: StateFlow<Int> = _clipIndex.asStateFlow()
 
+    /** The photo on screen while a photo clip plays (ExoPlayer hands photos over as pictures). */
+    private val _photo = MutableStateFlow<Bitmap?>(null)
+    val photo: StateFlow<Bitmap?> = _photo.asStateFlow()
+
     init {
+        player.setImageOutput(object : ImageOutput {
+            override fun onImageAvailable(presentationTimeUs: Long, bitmap: Bitmap) {
+                _photo.value = bitmap
+            }
+
+            override fun onDisabled() {
+                _photo.value = null
+            }
+        })
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 _clipIndex.value = player.currentMediaItemIndex
+                if (project.clips.getOrNull(player.currentMediaItemIndex)?.isImage != true) _photo.value = null
                 applySpeed()
             }
 
@@ -82,21 +98,30 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
 
     /** Called after every edit: only what changed is reloaded. */
     fun setProject(p: Project) {
-        val keys = p.clips.map { "${it.uri}|${it.startMs}|${it.endMs}" }
+        val keys = p.clips.map { "${it.uri}|${it.startMs}|${it.endMs}|${it.isImage}" }
         val keepTime = _timeMs.value
         project = p
         if (keys != clipKeys) {
             clipKeys = keys
             player.setMediaItems(p.clips.map { clip ->
-                MediaItem.Builder()
-                    .setUri(Uri.parse(clip.uri))
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(clip.startMs)
-                            .setEndPositionMs(clip.endMs)
-                            .build()
-                    )
-                    .build()
+                if (clip.isImage) {
+                    // A photo plays as a still picture for its chosen time
+                    MediaItem.Builder()
+                        .setUri(Uri.parse(clip.uri))
+                        .setMimeType(clip.mimeType.ifBlank { "image/jpeg" })
+                        .setImageDurationMs(clip.trimmedMs)
+                        .build()
+                } else {
+                    MediaItem.Builder()
+                        .setUri(Uri.parse(clip.uri))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(clip.startMs)
+                                .setEndPositionMs(clip.endMs)
+                                .build()
+                        )
+                        .build()
+                }
             })
             player.prepare()
             if (p.clips.isNotEmpty()) seekTo(keepTime.coerceAtMost((p.durationMs - 1).coerceAtLeast(0)))

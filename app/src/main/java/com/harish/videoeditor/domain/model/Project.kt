@@ -21,7 +21,13 @@ data class Project(
     val durationMs: Long get() = clips.sumOf { it.playMs }
 }
 
-/** One video on the timeline. Times are in the source file's own time (before speed changes). */
+/**
+ * One video or photo on the timeline. Times are in the source file's own time (before speed changes).
+ *
+ * A photo has no length of its own: it shows for as long as you choose (3 s to start with).
+ * It's stored like a video that is [Timeline.MAX_PHOTO_MS] long and trimmed to that time,
+ * so split, move and the rest work the same for both.
+ */
 data class Clip(
     val id: Long,
     val uri: String,
@@ -39,7 +45,11 @@ data class Clip(
     /** Extra turn you added: 0, 90, 180 or 270 degrees clockwise. */
     val rotation: Int = 0,
     /** Mirror left-right. */
-    val flipped: Boolean = false
+    val flipped: Boolean = false,
+    /** A photo (JPEG, PNG, HEIC…) instead of a video. */
+    val isImage: Boolean = false,
+    /** e.g. "video/mp4", "image/jpeg": tells the player how to open the file. */
+    val mimeType: String = ""
 ) {
     val trimmedMs: Long get() = (endMs - startMs).coerceAtLeast(0)
 

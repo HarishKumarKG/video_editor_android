@@ -21,6 +21,15 @@ object Timeline {
 
     val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f, 3f, 4f)
 
+    /** How long a photo shows: 3 s to start with, anything from half a second to 15 s. */
+    const val DEFAULT_PHOTO_MS = 3_000L
+    const val MIN_PHOTO_MS = 500L
+    const val MAX_PHOTO_MS = 15_000L
+
+    /** Changes how long a photo shows (the photo keeps starting at 0). */
+    fun setPhotoDuration(clip: Clip, ms: Long): Clip =
+        clip.copy(startMs = 0, endMs = ms.coerceIn(MIN_PHOTO_MS, MAX_PHOTO_MS), speed = 1f)
+
     /** When clip [index] starts in the finished video. */
     fun clipStartTime(project: Project, index: Int): Long =
         project.clips.take(index.coerceIn(0, project.clips.size)).sumOf { it.playMs }

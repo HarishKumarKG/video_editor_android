@@ -60,18 +60,18 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch { _videos.value = exportedVideos.list() }
     }
 
-    /** New project from the videos picked in Android's picker, in the order picked. */
+    /** New project from the videos and photos picked in Android's picker, in the order picked. */
     fun newProject(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _loading.value = true
-            val clips = uris.mapNotNull { mediaReader.readClip(it, session.newId()) }
+            val clips = uris.mapNotNull { mediaReader.readMedia(it, session.newId()) }
             _loading.value = false
             if (clips.isEmpty()) {
-                _messages.tryEmit("Those videos couldn't be opened")
+                _messages.tryEmit("Those files couldn't be opened")
                 return@launch
             }
-            if (clips.size < uris.size) _messages.tryEmit("Some videos couldn't be opened")
+            if (clips.size < uris.size) _messages.tryEmit("Some files couldn't be opened")
             session.start(Project(clips = clips))
             _openEditor.tryEmit(Unit)
         }

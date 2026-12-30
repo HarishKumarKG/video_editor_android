@@ -1,6 +1,8 @@
 package com.harish.videoeditor.ui.editor
 
+import android.graphics.Bitmap
 import android.view.TextureView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +24,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -52,6 +56,7 @@ fun EditorPreview(
     clipIndex: Int,
     timeMs: Long,
     isPlaying: Boolean,
+    photo: Bitmap?,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -81,17 +86,22 @@ fun EditorPreview(
                 val shownH = if (widthLimited) canvasW / a else canvasH
                 // The video surface is laid out un-turned, then turned by graphicsLayer
                 val turned = clip.rotation % 180 != 0
+                val placed = Modifier
+                    .align(Alignment.Center)
+                    .requiredSize(if (turned) shownH else shownW, if (turned) shownW else shownH)
+                    .graphicsLayer {
+                        rotationZ = clip.rotation.toFloat()
+                        scaleX = if (clip.flipped) -1f else 1f
+                    }
                 AndroidView(
                     factory = { context -> TextureView(context).also(preview::attach) },
                     onRelease = { preview.detach(it) },
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .requiredSize(if (turned) shownH else shownW, if (turned) shownW else shownH)
-                        .graphicsLayer {
-                            rotationZ = clip.rotation.toFloat()
-                            scaleX = if (clip.flipped) -1f else 1f
-                        }
+                    modifier = placed
                 )
+                // Photos come from the player as pictures: drawn in the same place, same turn
+                if (clip.isImage && photo != null) {
+                    Image(photo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.FillBounds, modifier = placed)
+                }
             }
 
             project.texts.filter { it.isShownAt(timeMs) }.forEach { item ->

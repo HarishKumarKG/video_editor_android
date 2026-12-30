@@ -163,6 +163,30 @@ fun TrimSheet(clip: Clip, onPreview: (Long) -> Unit, onDone: (Long, Long) -> Uni
     }
 }
 
+// ---------------------------------------------------------------- photo duration
+
+/** How long a photo shows: half a second to 15 seconds, in half-second steps. */
+@Composable
+fun PhotoDurationSheet(clip: Clip, onDone: (Long) -> Unit, onDismiss: () -> Unit) {
+    var seconds by remember(clip.id) { mutableFloatStateOf(clip.trimmedMs / 1000f) }
+    val min = Timeline.MIN_PHOTO_MS / 1000f
+    val max = Timeline.MAX_PHOTO_MS / 1000f
+    ToolSheet("Photo duration", onDismiss) {
+        Text(clip.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SectionLabel("Shows for ${"%.1f".format(seconds)} s")
+        Slider(
+            value = seconds,
+            onValueChange = { seconds = (Math.round(it * 2) / 2f).coerceIn(min, max) }, // half-second steps
+            valueRange = min..max,
+            colors = accentSlider()
+        )
+        Row {
+            listOf(2f, 3f, 5f, 8f).forEach { s -> Choice("${s.toInt()} s", seconds == s) { seconds = s } }
+        }
+        DoneButton { onDone((seconds * 1000).toLong()) }
+    }
+}
+
 // ---------------------------------------------------------------- speed
 
 @Composable

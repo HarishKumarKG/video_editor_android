@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -52,6 +55,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -72,15 +81,17 @@ import com.harish.videoeditor.domain.model.TextItem
 import com.harish.videoeditor.ui.common.formatSpeed
 import com.harish.videoeditor.ui.common.formatTime
 import com.harish.videoeditor.ui.theme.BrandBackground
+import kotlin.math.roundToInt
 
 /** Which tool sheet is open. */
-private enum class Sheet { TRIM, SPEED, CANVAS, MUSIC, TEXT, FILTER, EXPORT }
+private enum class Sheet { TRIM, PHOTO, SPEED, CANVAS, MUSIC, TEXT, FILTER, EXPORT }
 
 /**
  * The editing screen:
  *   top:    back · Undo · Export
  *   middle: the preview (tap to play / pause) and the seek bar
- *   bottom: the clips in order (tap to select, + to add more) and the tools
+ *   bottom: the clips in order (tap to select, long-press and drag to reorder, + to add more)
+ *           and the tools
  */
 @Composable
 fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel()) {
@@ -95,6 +106,7 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
     val timeMs by viewModel.preview.timeMs.collectAsStateWithLifecycle()
     val isPlaying by viewModel.preview.isPlaying.collectAsStateWithLifecycle()
     val clipIndex by viewModel.preview.clipIndex.collectAsStateWithLifecycle()
+    val photo by viewModel.preview.photo.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
@@ -148,6 +160,7 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
                 clipIndex = clipIndex,
                 timeMs = timeMs,
                 isPlaying = isPlaying,
+                photo = photo,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -186,17 +199,20 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
                 selected = selected,
                 thumbnails = viewModel.thumbnails,
                 onSelect = viewModel::select,
-                onAdd = { addVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+                onMove = viewModel::moveClip,
+                onAdd = { addVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
             )
 
             // ---------- tools
+            val selectedIsPhoto = project.clips.getOrNull(selected)?.isImage == true
             Tools(
+                isPhoto = selectedIsPhoto,
                 onTool = { tool ->
                     viewModel.preview.pause()
                     when (tool) {
-                        Tool.TRIM -> sheet = Sheet.TRIM
+                        Tool.TRIM -> sheet = if (selectedIsPhoto) Sheet.PHOTO else Sheet.TRIM
                         Tool.SPLIT -> viewModel.split()
-                        Tool.SPEED -> sheet = Sheet.SPEED
+                        Tool.SPEED -> if (selectedIsPhoto) viewModel.setSpeed(1f) else sheet = Sheet.SPEED // photo: explains
                         Tool.ROTATE -> viewModel.rotate()
                         Tool.FLIP -> viewModel.flip()
                         Tool.COPY -> viewModel.duplicate()
@@ -221,6 +237,11 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
             clip = clip,
             onPreview = viewModel::previewSource,
             onDone = { s, e -> viewModel.trim(s, e); close() },
+            onDismiss = close
+        )
+        Sheet.PHOTO -> if (clip != null && clip.isImage) PhotoDurationSheet(
+            clip = clip,
+            onDone = { viewModel.setPhotoDuration(it); close() },
             onDismiss = close
         )
         Sheet.SPEED -> if (clip != null) SpeedSheet(clip.speed, viewModel::setSpeed, close)
@@ -278,20 +299,84 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
 
 // ---------------------------------------------------------------- clip strip
 
+/**
+ * The clips in playing order. Tap to select; long-press and drag sideways to change the order:
+ * the card lifts, the others slide out of its way, and it drops into the gap you let go at.
+ */
 @Composable
 private fun ClipStrip(
     project: Project,
     selected: Int,
     thumbnails: ThumbnailLoader,
     onSelect: (Int) -> Unit,
+    onMove: (from: Int, to: Int) -> Unit,
     onAdd: () -> Unit
 ) {
+    val stepPx = with(LocalDensity.current) { CARD_STEP.toPx() }
+    val haptics = LocalHapticFeedback.current
+    var dragFrom by remember { mutableStateOf<Int?>(null) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val lastIndex by rememberUpdatedState(project.clips.lastIndex)
+    val move by rememberUpdatedState(onMove)
+
+    // Where the dragged card would land if dropped now
+    fun targetOf(from: Int) = (from + (dragOffset / stepPx).roundToInt()).coerceIn(0, lastIndex)
+
     LazyRow(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        userScrollEnabled = dragFrom == null, // the strip stays still while a card is dragged
         modifier = Modifier.fillMaxWidth()
     ) {
         itemsIndexed(project.clips, key = { _, c -> c.id }) { i, clip ->
-            ClipCard(clip, i == selected, thumbnails) { onSelect(i) }
+            val index by rememberUpdatedState(i)
+            val from = dragFrom
+            val target = from?.let(::targetOf)
+            // Cards between the old and new place slide one step to make room
+            val shift = when {
+                from == null || target == null || i == from -> 0f
+                from < target && i in (from + 1)..target -> -stepPx
+                from > target && i in target until from -> stepPx
+                else -> 0f
+            }
+            ClipCard(
+                clip = clip,
+                selected = i == selected,
+                lifted = i == from,
+                thumbnails = thumbnails,
+                modifier = Modifier
+                    .zIndex(if (i == from) 1f else 0f)
+                    .graphicsLayer {
+                        translationX = if (i == from) dragOffset else shift
+                        if (i == from) { scaleX = 1.1f; scaleY = 1.1f }
+                    },
+                dragModifier = Modifier.pointerInput(clip.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            dragFrom = index
+                            dragOffset = 0f
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            dragOffset += amount.x
+                        },
+                        onDragEnd = {
+                            val start = dragFrom
+                            if (start != null) {
+                                val end = targetOf(start)
+                                if (end != start) move(start, end)
+                            }
+                            dragFrom = null
+                            dragOffset = 0f
+                        },
+                        onDragCancel = {
+                            dragFrom = null
+                            dragOffset = 0f
+                        }
+                    )
+                },
+                onClick = { onSelect(i) }
+            )
         }
         item(key = "add") {
             Box(
@@ -308,27 +393,52 @@ private fun ClipStrip(
     }
 }
 
+/** Width of one card plus the gap after it: how far a dragged card moves per place. */
+private val CARD_STEP = 80.dp
+
 @Composable
-private fun ClipCard(clip: Clip, selected: Boolean, thumbnails: ThumbnailLoader, onClick: () -> Unit) {
+private fun ClipCard(
+    clip: Clip,
+    selected: Boolean,
+    lifted: Boolean,
+    thumbnails: ThumbnailLoader,
+    modifier: Modifier,
+    dragModifier: Modifier,
+    onClick: () -> Unit
+) {
     val sizePx = with(LocalDensity.current) { 72.dp.roundToPx() }
     val frame by produceState<android.graphics.Bitmap?>(null, clip.uri, clip.startMs) {
-        value = thumbnails.frame(clip.uri, clip.startMs + 500, sizePx)
+        value = if (clip.isImage) thumbnails.frame(clip.uri, 0, sizePx, isImage = true)
+        else thumbnails.frame(clip.uri, clip.startMs + 500, sizePx)
     }
-    Column(Modifier.padding(end = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.padding(end = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
                 .size(72.dp)
+                .shadow(if (lifted) 12.dp else 0.dp, RoundedCornerShape(12.dp))
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.Black)
                 .border(
-                    if (selected) 3.dp else 0.dp,
-                    if (selected) MaterialTheme.colorScheme.tertiary else Color.Transparent,
+                    if (selected || lifted) 3.dp else 0.dp,
+                    if (selected || lifted) MaterialTheme.colorScheme.tertiary else Color.Transparent,
                     RoundedCornerShape(12.dp)
                 )
+                .then(dragModifier)
                 .clickable(onClick = onClick)
         ) {
             frame?.let {
                 Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            if (clip.isImage) {
+                Icon(
+                    painterResource(R.drawable.baseline_photo_24),
+                    contentDescription = "Photo",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .size(16.dp)
+                )
             }
             if (clip.speed != 1f) {
                 Text(
@@ -366,9 +476,12 @@ private enum class Tool(val label: String, val icon: Int) {
     FILTER("Filter", R.drawable.baseline_tune_24)
 }
 
-/** One scrolling row: clip tools (act on the selected clip), then whole-video tools. */
+/**
+ * One scrolling row: clip tools (act on the selected clip), then whole-video tools.
+ * For a photo, Trim becomes Duration and Speed is greyed out.
+ */
 @Composable
-private fun Tools(onTool: (Tool) -> Unit) {
+private fun Tools(isPhoto: Boolean, onTool: (Tool) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -393,8 +506,10 @@ private fun Tools(onTool: (Tool) -> Unit) {
                     .clickable { onTool(tool) }
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                Icon(painterResource(tool.icon), null, tint = MaterialTheme.colorScheme.onSurface)
-                Text(tool.label, style = MaterialTheme.typography.labelSmall)
+                val dimmed = isPhoto && tool == Tool.SPEED
+                val color = if (dimmed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.onSurface
+                Icon(painterResource(if (isPhoto && tool == Tool.TRIM) R.drawable.baseline_timer_24 else tool.icon), null, tint = color)
+                Text(if (isPhoto && tool == Tool.TRIM) "Duration" else tool.label, style = MaterialTheme.typography.labelSmall, color = color)
             }
         }
     }

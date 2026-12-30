@@ -28,8 +28,9 @@ import com.harish.videoeditor.domain.model.Project
  * Turns a [Project] into a Media3 "Composition": the recipe Transformer follows to write the
  * finished video.
  *
- *   Sequence 1 (video + its sound): clip 1 -> clip 2 -> clip 3, each one
- *       cut to its trim, sped up / slowed down, turned / mirrored, and fitted into the canvas
+ *   Sequence 1 (video + its sound): clip 1 -> photo -> clip 2 ..., each video
+ *       cut to its trim and sped up / slowed down, each photo shown for its chosen time,
+ *       all turned / mirrored and fitted into the canvas
  *   Sequence 2 (only if there's a song): the song, repeated or cut to the video's length,
  *       with its volume and fades
  *   On top of everything: the colour filter and the texts
@@ -43,7 +44,7 @@ object CompositionBuilder {
 
     fun build(project: Project, options: ExportOptions, size: OutputSize): Composition {
         val totalUs = project.durationMs * 1000
-        val sequences = mutableListOf(videoSequence(project, size))
+        val sequences = mutableListOf(videoSequence(project, size, options.frameRate.fps))
         project.music?.let { sequences += musicSequence(it, totalUs) }
 
         return Composition.Builder(sequences)
@@ -53,9 +54,48 @@ object CompositionBuilder {
 
     // ------------------------------------------------------------------ clips
 
-    private fun videoSequence(project: Project, size: OutputSize): EditedMediaItemSequence {
-        val items = project.clips.map { clip -> clipItem(clip, project, size) }
-        return EditedMediaItemSequence.Builder(items).build()
+    private fun videoSequence(project: Project, size: OutputSize, fps: Int): EditedMediaItemSequence {
+        val items = project.clips.map { clip ->
+            if (clip.isImage) photoItem(clip, project, size, fps) else clipItem(clip, project, size)
+        }
+        return EditedMediaItemSequence.Builder(items)
+            // Photos have no sound: fill their time with silence, so videos before and after
+            // keep their sound and everything stays in sync
+            .experimentalSetForceAudioTrack(project.clips.any { it.isImage } && project.videoVolume > 0f)
+            .build()
+    }
+
+    /** A photo becomes a still video of its chosen length, at the export's frame rate. */
+    private fun photoItem(clip: Clip, project: Project, size: OutputSize, fps: Int): EditedMediaItem {
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(clip.uri))
+            .setMimeType(clip.mimeType.ifBlank { "image/jpeg" })
+            .setImageDurationMs(clip.trimmedMs)
+            .build()
+        return EditedMediaItem.Builder(mediaItem)
+            .setFrameRate(fps)
+            .setEffects(Effects(emptyList(), placement(clip, project, size)))
+            .build()
+    }
+
+    /** Turn / mirror, then fit or fill the canvas: the same for videos and photos. */
+    private fun placement(clip: Clip, project: Project, size: OutputSize): List<Effect> = buildList {
+        if (clip.rotation != 0 || clip.flipped) {
+            add(
+                ScaleAndRotateTransformation.Builder()
+                    .setScale(if (clip.flipped) -1f else 1f, 1f)
+                    // Media3 turns counter-clockwise; our rotation is clockwise
+                    .setRotationDegrees(((360 - clip.rotation) % 360).toFloat())
+                    .build()
+            )
+        }
+        // Every clip ends up exactly the canvas size, so clips of any shape join cleanly
+        add(
+            Presentation.createForWidthAndHeight(
+                size.width, size.height,
+                if (project.fit == FitMode.FIT) Presentation.LAYOUT_SCALE_TO_FIT else Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+        )
     }
 
     private fun clipItem(clip: Clip, project: Project, size: OutputSize): EditedMediaItem {
@@ -71,18 +111,7 @@ object CompositionBuilder {
 
         val video = mutableListOf<Effect>()
         if (clip.speed != 1f) video += SpeedChangeEffect(clip.speed)
-        if (clip.rotation != 0 || clip.flipped) {
-            video += ScaleAndRotateTransformation.Builder()
-                .setScale(if (clip.flipped) -1f else 1f, 1f)
-                // Media3 turns counter-clockwise; our rotation is clockwise
-                .setRotationDegrees(((360 - clip.rotation) % 360).toFloat())
-                .build()
-        }
-        // Every clip ends up exactly the canvas size, so clips of any shape join cleanly
-        video += Presentation.createForWidthAndHeight(
-            size.width, size.height,
-            if (project.fit == FitMode.FIT) Presentation.LAYOUT_SCALE_TO_FIT else Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-        )
+        video += placement(clip, project, size)
 
         val audio = mutableListOf<AudioProcessor>()
         if (clip.speed != 1f) audio += SonicAudioProcessor().apply { setSpeed(clip.speed) } // faster, same pitch

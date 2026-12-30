@@ -1,6 +1,6 @@
 # Harish — Video Editor for Android
 
-A simple, fast video editor for Android. Trim, split and join clips, change speed, rotate,
+A simple, fast video editor for Android. Join videos and photos, trim, split and reorder them, change speed, rotate,
 pick a canvas shape, add music and text, apply colour filters, and export in up to 4K.
 Built with **Kotlin**, **Jetpack Compose** and **Media3** (ExoPlayer for the preview,
 Transformer for the export).
@@ -10,8 +10,10 @@ Transformer for the export).
 ## Features
 
 ### Clips
-- **New project** – pick one or more videos with Android's picker (no storage permission needed); they're joined in the order picked
-- **Add** more clips any time (＋ at the end of the clip strip)
+- **New project** – pick videos **and photos** with Android's picker (no storage permission needed); they play in the order picked
+- **Photos** – each shows for 3 s to start with; **Duration** sets 0.5–15 s. Rotate, flip, canvas, text and filters work on photos too
+- **Reorder** – long-press a clip in the strip and drag it to a new place
+- **Add** more videos or photos any time (＋ at the end of the clip strip)
 - **Trim** – two handles on the clip; the preview shows the frame you're dragging
 - **Split** – cuts the clip at the playhead
 - **Speed** – 0.25x to 4x per clip; the sound keeps its normal pitch

@@ -87,4 +87,21 @@ class TimelineTest {
         assertEquals(9_331_200, fhd)
         assert(Timeline.videoBitrate(OutputSize(3840, 2160), 60) <= 80_000_000)
     }
+
+    @Test fun `photos show for a chosen time and join like clips`() {
+        val photo = Timeline.setPhotoDuration(
+            Clip(id = 5, uri = "content://p/5", name = "p", sourceDurationMs = Timeline.MAX_PHOTO_MS,
+                width = 3000, height = 4000, isImage = true, mimeType = "image/jpeg"),
+            Timeline.DEFAULT_PHOTO_MS
+        )
+        assertEquals(3_000L, photo.playMs)
+        val p = Project(clips = listOf(clip(1, 10_000), photo))
+        assertEquals(13_000L, p.durationMs)
+        assertEquals(Timeline.Position(1, 1_000), Timeline.locate(p, 11_000))
+        // limits: half a second to 15 seconds
+        assertEquals(500L, Timeline.setPhotoDuration(photo, 100).playMs)
+        assertEquals(15_000L, Timeline.setPhotoDuration(photo, 60_000).playMs)
+        // drag the photo to the front
+        assertEquals(listOf(5L, 1L), Timeline.move(p, 1, 0).clips.map { it.id })
+    }
 }

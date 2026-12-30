@@ -81,8 +81,8 @@ class EditorViewModel @Inject constructor(
     fun addClips(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val clips = uris.mapNotNull { mediaReader.readClip(it, session.newId()) }
-            if (clips.size < uris.size) _messages.tryEmit("Some videos couldn't be opened")
+            val clips = uris.mapNotNull { mediaReader.readMedia(it, session.newId()) }
+            if (clips.size < uris.size) _messages.tryEmit("Some files couldn't be opened")
             if (clips.isNotEmpty()) session.edit { it.copy(clips = it.clips + clips) }
         }
     }
@@ -115,17 +115,29 @@ class EditorViewModel @Inject constructor(
     fun moveLeft() = move(-1)
     fun moveRight() = move(+1)
 
-    private fun move(step: Int) {
-        val to = index + step
+    private fun move(step: Int) = moveClip(index, index + step)
+
+    /** Drag and drop in the clip strip: [from] goes to [to], the others shift over. */
+    fun moveClip(from: Int, to: Int) {
         val p = current ?: return
-        if (to !in p.clips.indices) return
-        session.edit { Timeline.move(it, index, to) }
+        if (from !in p.clips.indices || to !in p.clips.indices || from == to) return
+        session.edit { Timeline.move(it, from, to) }
         _selected.value = to
     }
 
     fun rotate() = session.edit { Timeline.updateClip(it, index, Timeline::rotate) }
     fun flip() = session.edit { Timeline.updateClip(it, index) { c -> c.copy(flipped = !c.flipped) } }
-    fun setSpeed(speed: Float) = session.edit { Timeline.updateClip(it, index) { c -> c.copy(speed = speed) } }
+    fun setSpeed(speed: Float) {
+        if (current?.clips?.getOrNull(index)?.isImage == true) {
+            _messages.tryEmit("Speed is for videos. For a photo, use Duration to choose how long it shows")
+            return
+        }
+        session.edit { Timeline.updateClip(it, index) { c -> c.copy(speed = speed) } }
+    }
+
+    /** How long the selected photo shows. */
+    fun setPhotoDuration(ms: Long) =
+        session.edit { Timeline.updateClip(it, index) { c -> if (c.isImage) Timeline.setPhotoDuration(c, ms) else c } }
 
     fun trim(startMs: Long, endMs: Long) =
         session.edit { Timeline.updateClip(it, index) { c -> Timeline.trim(c, startMs, endMs) } }

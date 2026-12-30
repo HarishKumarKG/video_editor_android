@@ -63,7 +63,7 @@ import com.harish.videoeditor.ui.theme.BrandBackground
 import com.harish.videoeditor.ui.theme.LocalIsDarkTheme
 
 /**
- * Start screen: New project (pick videos), Continue editing, and the videos you've made.
+ * Start screen: New project (pick videos and photos), Continue editing, and the videos you've made.
  */
 @Composable
 fun HomeScreen(onOpenEditor: () -> Unit, viewModel: HomeViewModel = hiltViewModel()) {
@@ -81,7 +81,7 @@ fun HomeScreen(onOpenEditor: () -> Unit, viewModel: HomeViewModel = hiltViewMode
     val pickVideos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
         viewModel.newProject(it)
     }
-    val startNew = { pickVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+    val startNew = { pickVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
 
     BrandBackground(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -134,7 +134,7 @@ fun HomeScreen(onOpenEditor: () -> Unit, viewModel: HomeViewModel = hiltViewMode
                         Text("New project", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        "Pick one or more videos. They're joined in the order you pick them.",
+                        "Pick videos and photos. They play in the order you pick them; you can drag to reorder later.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp)
@@ -142,7 +142,7 @@ fun HomeScreen(onOpenEditor: () -> Unit, viewModel: HomeViewModel = hiltViewMode
                     project?.let { p ->
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
                             OutlinedButton(onClick = onOpenEditor, modifier = Modifier.weight(1f)) {
-                                Text("Continue editing · ${p.clips.size} clip${if (p.clips.size == 1) "" else "s"} · ${formatTime(p.durationMs)}")
+                                Text("Continue editing · ${p.clips.size} item${if (p.clips.size == 1) "" else "s"} · ${formatTime(p.durationMs)}")
                             }
                             TextButton(onClick = viewModel::closeProject) { Text("Discard") }
                         }
