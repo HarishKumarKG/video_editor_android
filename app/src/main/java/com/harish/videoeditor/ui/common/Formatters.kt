@@ -12,6 +12,9 @@ fun formatTime(ms: Long): String {
     else String.format(Locale.ROOT, "%d:%02d", m, s)
 }
 
+/** 4_300 -> "0:04.3", 75_250 -> "1:15.2": the playhead time with tenths of a second. */
+fun formatTimeTenths(ms: Long): String = "${formatTime(ms)}.${(ms.coerceAtLeast(0) % 1000) / 100}"
+
 /** 1.5f -> "1.5x", 2f -> "2x", 0.25f -> "0.25x" */
 fun formatSpeed(speed: Float): String {
     val text = if (speed % 1f == 0f) speed.toInt().toString() else speed.toString().trimEnd('0')

@@ -104,4 +104,63 @@ class TimelineTest {
         // drag the photo to the front
         assertEquals(listOf(5L, 1L), Timeline.move(p, 1, 0).clips.map { it.id })
     }
+
+    @Test fun `songs sit anywhere on the music track and stop with the video`() {
+        val song = com.harish.videoeditor.domain.model.Music(id = 3, uri = "content://a/3", name = "s", durationMs = 220_000)
+        // video is 15 s long; a song placed at 5 s plays 10 s, then the video ends
+        val placed = Timeline.placeSong(project, song, 5_000)
+        assertEquals(5_000L, placed.startMs)
+        assertEquals(10_000L, Timeline.songPlayMs(project, placed))
+        // use 0:30–0:38 of the song: it plays 8 s, from 0:05 to 0:13
+        val cut = Timeline.trimSong(placed, 30_000, 38_000)
+        assertEquals(8_000L, Timeline.songPlayMs(project, cut))
+        assertEquals(32_000L, Timeline.songPositionAt(project, cut, 7_000))
+        assertNull(Timeline.songPositionAt(project, cut, 4_000))  // not started yet
+        assertNull(Timeline.songPositionAt(project, cut, 13_000)) // already over
+        // a start past the end of the video is pulled back inside it
+        assertEquals(14_700L, Timeline.placeSong(project, song, 99_000).startMs)
+    }
+
+    @Test fun `dragging a song's edges and body`() {
+        val m = com.harish.videoeditor.domain.model.Music(
+            id = 3, uri = "content://a/3", name = "s", durationMs = 60_000,
+            startMs = 2_000, trimStartMs = 10_000, trimEndMs = 20_000
+        )
+        // left edge right by 2 s: starts 2 s later in the video and in the song, same end
+        val left = Timeline.dragSongStart(m, 2_000)
+        assertEquals(4_000L to 12_000L, left.startMs to left.trimStartMs)
+        assertEquals(m.endMs, left.endMs)
+        // left edge can't go before the video's start
+        assertEquals(0L, Timeline.dragSongStart(m, -9_000).startMs)
+        // right edge: shorter, never past the end of the file
+        assertEquals(15_000L, Timeline.dragSongEnd(m, -5_000).trimEndMs)
+        assertEquals(60_000L, Timeline.dragSongEnd(m, 99_000).trimEndMs)
+        // body: move along the video
+        assertEquals(7_000L, Timeline.moveSong(project, m, 7_000).startMs)
+        assertEquals(0L, Timeline.moveSong(project, m, -3_000).startMs)
+    }
+
+    @Test fun `split and duplicate a song`() {
+        val m = com.harish.videoeditor.domain.model.Music(
+            id = 3, uri = "content://a/3", name = "s", durationMs = 60_000,
+            startMs = 2_000, trimStartMs = 10_000, trimEndMs = 20_000
+        )
+        val p = project.copy(music = listOf(m))
+        val cut = Timeline.splitSong(p, 3, 6_000, newId = 4)!!
+        assertEquals(2, cut.music.size)
+        assertEquals(10_000L to 14_000L, cut.music[0].trimStartMs to cut.music[0].trimEndMs)
+        assertEquals(6_000L, cut.music[1].startMs)
+        assertEquals(14_000L to 20_000L, cut.music[1].trimStartMs to cut.music[1].trimEndMs)
+        assertNull(Timeline.splitSong(p, 3, 2_100, newId = 4)) // too close to its start
+        val copied = Timeline.duplicateSong(p, 3, newId = 5)
+        assertEquals(12_000L, copied.music.last().startMs) // right after the original (2 s + 10 s)
+    }
+
+    @Test fun `apply one volume to every video clip, photos keep none`() {
+        val photo = clip(9, 1_000).copy(isImage = true)
+        val p = project.copy(clips = project.clips + photo)
+        val all = Timeline.setAllVolumes(p, 0.4f)
+        assertEquals(listOf(0.4f, 0.4f, 1f), all.clips.map { it.volume })
+        assertEquals(2f, Timeline.setAllVolumes(p, 5f).clips.first().volume) // at most 200%
+    }
 }

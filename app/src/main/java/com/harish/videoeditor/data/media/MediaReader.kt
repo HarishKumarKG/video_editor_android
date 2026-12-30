@@ -87,12 +87,13 @@ class MediaReader @Inject constructor(
         }
     }
 
-    suspend fun readMusic(uri: Uri): Music? = withContext(Dispatchers.IO) {
+    suspend fun readMusic(uri: Uri, id: Long): Music? = withContext(Dispatchers.IO) {
         retrieve(uri) { r ->
             val duration = r.long(MediaMetadataRetriever.METADATA_KEY_DURATION)
             if (duration <= 0) return@retrieve null
             val title = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
             Music(
+                id = id,
                 uri = uri.toString(),
                 name = title?.takeIf { it.isNotBlank() } ?: displayName(uri)?.substringBeforeLast('.') ?: "Song",
                 durationMs = duration

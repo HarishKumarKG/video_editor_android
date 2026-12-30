@@ -16,6 +16,7 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.google.common.collect.ImmutableList
+import com.harish.videoeditor.domain.edit.Timeline
 import com.harish.videoeditor.domain.model.Clip
 import com.harish.videoeditor.domain.model.ExportOptions
 import com.harish.videoeditor.domain.model.FitMode
@@ -31,21 +32,24 @@ import com.harish.videoeditor.domain.model.Project
  *   Sequence 1 (video + its sound): clip 1 -> photo -> clip 2 ..., each video
  *       cut to its trim and sped up / slowed down, each photo shown for its chosen time,
  *       all turned / mirrored and fitted into the canvas
- *   Sequence 2 (only if there's a song): the song, repeated or cut to the video's length,
- *       with its volume and fades
+ *   One more sequence per song: silence until the song's start, then the chosen part of
+ *       the song with its volume and fades (songs may overlap: Media3 mixes them)
  *   On top of everything: the colour filter and the texts
  *
  * Example: 9:16 at 1080p -> every clip becomes 1080 x 1920 (with black bars when "Fit"),
- * then the song is mixed in underneath.
+ * then the songs are mixed in underneath.
  */
 object CompositionBuilder {
 
     private const val FADE_US = 2_000_000L
 
     fun build(project: Project, options: ExportOptions, size: OutputSize): Composition {
-        val totalUs = project.durationMs * 1000
         val sequences = mutableListOf(videoSequence(project, size, options.frameRate.fps))
-        project.music?.let { sequences += musicSequence(it, totalUs) }
+        // One extra track per song, so songs can sit anywhere and even overlap (they're mixed)
+        project.music.forEach { song ->
+            val playMs = Timeline.songPlayMs(project, song)
+            if (playMs > 0) sequences += songSequence(song, playMs)
+        }
 
         return Composition.Builder(sequences)
             .setEffects(Effects(emptyList(), compositionEffects(project, options, size)))
@@ -61,7 +65,7 @@ object CompositionBuilder {
         return EditedMediaItemSequence.Builder(items)
             // Photos have no sound: fill their time with silence, so videos before and after
             // keep their sound and everything stays in sync
-            .experimentalSetForceAudioTrack(project.clips.any { it.isImage } && project.videoVolume > 0f)
+            .experimentalSetForceAudioTrack(project.clips.any { it.isImage })
             .build()
     }
 
@@ -115,40 +119,45 @@ object CompositionBuilder {
 
         val audio = mutableListOf<AudioProcessor>()
         if (clip.speed != 1f) audio += SonicAudioProcessor().apply { setSpeed(clip.speed) } // faster, same pitch
-        if (project.videoVolume != 1f) audio += VolumeAudioProcessor(project.videoVolume)
+        if (clip.volume != 1f) audio += VolumeAudioProcessor(clip.volume) // this clip's own loudness, 0–200%
 
         return EditedMediaItem.Builder(mediaItem)
-            .setRemoveAudio(project.videoVolume <= 0f) // muted: leave the clips' sound out entirely
             .setEffects(Effects(audio, video))
             .build()
     }
 
-    // ------------------------------------------------------------------ music
+    // ------------------------------------------------------------------ music track
 
-    private fun musicSequence(music: Music, totalUs: Long): EditedMediaItemSequence {
-        val totalMs = totalUs / 1000
-        val longEnough = music.durationMs >= totalMs
+    /**
+     * One song: silence until its start time, then the chosen part of the song.
+     *   song at 0:05, keeping 0:30–1:10 -> [5 s silence][song 0:30 → 1:10]
+     * [playMs] is how long it plays (already cut to end with the video).
+     */
+    private fun songSequence(song: Music, playMs: Long): EditedMediaItemSequence {
         val mediaItem = MediaItem.Builder()
-            .setUri(Uri.parse(music.uri))
-            .apply {
-                // A long song is cut at the end of the video; a short one repeats (looping below)
-                if (longEnough) setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder().setEndPositionMs(totalMs).build()
-                )
-            }
+            .setUri(Uri.parse(song.uri))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(song.trimStartMs)
+                    .setEndPositionMs(song.trimStartMs + playMs)
+                    .build()
+            )
             .build()
-        val fade = if (music.fade) FADE_US.coerceAtMost(totalUs / 3) else 0L
+        val playUs = playMs * 1000
+        val fade = if (song.fade) FADE_US.coerceAtMost(playUs / 3) else 0L
         val item = EditedMediaItem.Builder(mediaItem)
             .setRemoveVideo(true) // album art etc. is not wanted
             .setEffects(
                 Effects(
-                    listOf(VolumeAudioProcessor(music.volume, fadeInUs = fade, endUs = totalUs, fadeOutUs = fade)),
+                    listOf(VolumeAudioProcessor(song.volume, fadeInUs = fade, endUs = playUs, fadeOutUs = fade)),
                     emptyList()
                 )
             )
             .build()
-        return EditedMediaItemSequence.Builder(listOf(item))
-            .setIsLooping(!longEnough)
+        return EditedMediaItemSequence.Builder(emptyList<EditedMediaItem>())
+            .experimentalSetForceAudioTrack(true) // sound-only track; needed when it starts with silence
+            .apply { if (song.startMs > 0) addGap(song.startMs * 1000) }
+            .addItem(item)
             .build()
     }
 

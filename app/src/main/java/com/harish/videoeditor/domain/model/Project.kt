@@ -5,15 +5,14 @@ package com.harish.videoeditor.domain.model
  *
  * Example: two clips (the second slowed to 0.5x), 9:16 canvas, a song at 70% and a title:
  *   Project(clips = [beach, sunset.copy(speed = 0.5f)], canvas = Canvas.PORTRAIT_9_16,
- *           music = Music(...), texts = [TextItem("Goa 2026", 0, 3000)])
+ *           music = [Music(...)], texts = [TextItem("Goa 2026", 0, 3000)])
  */
 data class Project(
     val clips: List<Clip> = emptyList(),
     val canvas: Canvas = Canvas.ORIGINAL,
     val fit: FitMode = FitMode.FIT,
-    val music: Music? = null,
-    /** Volume of the clips' own sound, 0..1 (0 = muted). */
-    val videoVolume: Float = 1f,
+    /** The music track: songs placed along the video (they may overlap). */
+    val music: List<Music> = emptyList(),
     val texts: List<TextItem> = emptyList(),
     val filter: Filter = Filter()
 ) {
@@ -46,6 +45,8 @@ data class Clip(
     val rotation: Int = 0,
     /** Mirror left-right. */
     val flipped: Boolean = false,
+    /** Loudness of this clip's own sound: 0 = muted, 1 = as filmed, up to 2 = twice as loud. */
+    val volume: Float = 1f,
     /** A photo (JPEG, PNG, HEIC…) instead of a video. */
     val isImage: Boolean = false,
     /** e.g. "video/mp4", "image/jpeg": tells the player how to open the file. */
@@ -81,16 +82,33 @@ enum class FitMode(val label: String) {
     FILL("Fill")
 }
 
-/** A song under the whole video. It repeats if it's shorter than the video. */
+/**
+ * One song on the music track. Several songs can be added, each placed where you like and
+ * cut to the part you want; songs that overlap play together.
+ *
+ * Example: a 3:40 song, keep 0:30–1:10 of it, start it 5 s into the video
+ *   Music(durationMs = 220_000, trimStartMs = 30_000, trimEndMs = 70_000, startMs = 5_000)
+ *   -> plays from 0:05 to 0:45 in the video.
+ */
 data class Music(
+    val id: Long,
     val uri: String,
     val name: String,
+    /** Full length of the song file. */
     val durationMs: Long,
+    /** Where the song starts in the finished video. */
+    val startMs: Long = 0,
+    /** The part of the song that is used. */
+    val trimStartMs: Long = 0,
+    val trimEndMs: Long = durationMs,
     /** 0..1 */
     val volume: Float = 0.8f,
-    /** Gently fade in at the start and out at the end (2 seconds each). */
+    /** Gently fade in at its start and out at its end (up to 2 seconds each). */
     val fade: Boolean = true
-)
+) {
+    val lengthMs: Long get() = (trimEndMs - trimStartMs).coerceAtLeast(0)
+    val endMs: Long get() = startMs + lengthMs
+}
 
 /** Words shown on the video between [startMs] and [endMs] (times in the finished video). */
 data class TextItem(

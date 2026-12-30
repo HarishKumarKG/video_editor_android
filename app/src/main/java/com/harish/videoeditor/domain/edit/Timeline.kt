@@ -2,6 +2,7 @@ package com.harish.videoeditor.domain.edit
 
 import com.harish.videoeditor.domain.model.Clip
 import com.harish.videoeditor.domain.model.ExportOptions
+import com.harish.videoeditor.domain.model.Music
 import com.harish.videoeditor.domain.model.OutputSize
 import com.harish.videoeditor.domain.model.Project
 import kotlin.math.roundToInt
@@ -90,8 +91,79 @@ object Timeline {
             project.copy(clips = project.clips.toMutableList().apply { set(index, change(get(index))) })
         else project
 
+    /** Loudest a clip's own sound can be set: 200%. */
+    const val MAX_CLIP_VOLUME = 2f
+
+    /** Sets every video clip's own sound to [volume] ("Apply to all"); photos have no sound. */
+    fun setAllVolumes(project: Project, volume: Float): Project =
+        project.copy(clips = project.clips.map { if (it.isImage) it else it.copy(volume = volume.coerceIn(0f, MAX_CLIP_VOLUME)) })
+
     /** Turns the clip a quarter turn clockwise: 0 -> 90 -> 180 -> 270 -> 0. */
     fun rotate(clip: Clip): Clip = clip.copy(rotation = (clip.rotation + 90) % 360)
+
+    // ---------------------------------------------------------------- music track
+
+    /**
+     * How long [song] really plays: its chosen part, but never past the end of the video.
+     * A song placed at 0:50 in a 1:00 video plays at most 10 s. 0 = starts after the video ends.
+     */
+    fun songPlayMs(project: Project, song: Music): Long =
+        song.lengthMs.coerceAtMost(project.durationMs - song.startMs).coerceAtLeast(0)
+
+    /** A new song starts at [atMs] (the playhead), from the beginning of the song. */
+    fun placeSong(project: Project, song: Music, atMs: Long): Music =
+        song.copy(startMs = atMs.coerceIn(0, (project.durationMs - MIN_CLIP_MS).coerceAtLeast(0)))
+
+    /** Keeps [startMs]..[endMs] of the song file (at least half a second). */
+    fun trimSong(song: Music, startMs: Long, endMs: Long): Music {
+        val start = startMs.coerceIn(0, (song.durationMs - MIN_CLIP_MS).coerceAtLeast(0))
+        val end = endMs.coerceIn(start + MIN_CLIP_MS, song.durationMs.coerceAtLeast(start + MIN_CLIP_MS))
+        return song.copy(trimStartMs = start, trimEndMs = end)
+    }
+
+    /** Drag the whole song along the video: it starts at [startMs] (never before 0 or after the end). */
+    fun moveSong(project: Project, song: Music, startMs: Long): Music =
+        song.copy(startMs = startMs.coerceIn(0, (project.durationMs - MIN_CLIP_MS).coerceAtLeast(0)))
+
+    /**
+     * Drag the song's LEFT edge by [deltaMs]: the song now begins later (or earlier) in the file
+     * AND later (or earlier) in the video, so its end stays where it was.
+     * Example: drag right by 2 s -> the first 2 s of that part are cut, the song starts 2 s later.
+     */
+    fun dragSongStart(song: Music, deltaMs: Long): Music {
+        val d = deltaMs
+            .coerceAtLeast(-song.trimStartMs)          // can't go before the start of the file
+            .coerceAtLeast(-song.startMs)              // ...or before the start of the video
+            .coerceAtMost(song.lengthMs - MIN_CLIP_MS) // keep at least a little of the song
+        return song.copy(trimStartMs = song.trimStartMs + d, startMs = song.startMs + d)
+    }
+
+    /** Drag the song's RIGHT edge by [deltaMs]: it ends sooner (or later, up to the file's end). */
+    fun dragSongEnd(song: Music, deltaMs: Long): Music =
+        song.copy(trimEndMs = (song.trimEndMs + deltaMs).coerceIn(song.trimStartMs + MIN_CLIP_MS, song.durationMs))
+
+    /** Cuts a song in two at video time [timeMs]. null when the playhead isn't well inside it. */
+    fun splitSong(project: Project, songId: Long, timeMs: Long, newId: Long): Project? {
+        val song = project.music.firstOrNull { it.id == songId } ?: return null
+        val into = timeMs - song.startMs
+        if (into < MIN_CLIP_MS || into > songPlayMs(project, song) - MIN_CLIP_MS) return null
+        val first = song.copy(trimEndMs = song.trimStartMs + into)
+        val second = song.copy(id = newId, startMs = timeMs, trimStartMs = song.trimStartMs + into)
+        return project.copy(music = project.music.flatMap { if (it.id == songId) listOf(first, second) else listOf(it) })
+    }
+
+    /** Puts a copy of the song right after it (if the video is long enough, otherwise where it fits). */
+    fun duplicateSong(project: Project, songId: Long, newId: Long): Project {
+        val song = project.music.firstOrNull { it.id == songId } ?: return project
+        val copy = moveSong(project, song.copy(id = newId), song.startMs + songPlayMs(project, song))
+        return project.copy(music = project.music + copy)
+    }
+
+    /** Where in the song file the music is at video time [timeMs], or null if the song isn't playing then. */
+    fun songPositionAt(project: Project, song: Music, timeMs: Long): Long? {
+        val into = timeMs - song.startMs
+        return if (into >= 0 && into < songPlayMs(project, song)) song.trimStartMs + into else null
+    }
 
     // ---------------------------------------------------------------- output
 

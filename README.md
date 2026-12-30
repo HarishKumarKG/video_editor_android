@@ -12,8 +12,9 @@ Transformer for the export).
 ### Clips
 - **New project** – pick videos **and photos** with Android's picker (no storage permission needed); they play in the order picked
 - **Photos** – each shows for 3 s to start with; **Duration** sets 0.5–15 s. Rotate, flip, canvas, text and filters work on photos too
-- **Reorder** – long-press a clip in the strip and drag it to a new place
-- **Add** more videos or photos any time (＋ at the end of the clip strip)
+- **Timeline** – clips and songs on one time scale with a fixed playhead in the middle and a time ruler; scroll to move through the video (the preview follows), pinch with two fingers to zoom
+- **Reorder** – long-press a clip on the timeline and drag it before or after another
+- **Add** more videos or photos any time (＋ at the end of the video track)
 - **Trim** – two handles on the clip; the preview shows the frame you're dragging
 - **Split** – cuts the clip at the playhead
 - **Speed** – 0.25x to 4x per clip; the sound keeps its normal pitch
@@ -23,8 +24,10 @@ Transformer for the export).
 
 ### Whole video
 - **Canvas** – Original · 9:16 · 4:5 · 1:1 · 16:9, with **Fit** (black bars) or **Fill** (crop edges)
-- **Music** – a song from the phone under the whole video; repeats if shorter, cut if longer; volume and 2 s fade in / out
-- **Video sound** – volume of the clips' own sound, or mute it
+- **Music track** – add as many songs as you like, shown as bars above the clips (overlapping songs get their own rows and play together). Tap a song to select it, then:
+  - drag its white edges to cut the start or end, long-press and drag it to move it
+  - **Edit** (exact start, part of the song, volume, fade) · **Split** at the playhead · **Copy** · **Delete**
+- **Volume** – each clip's own sound from 0 to 200% (mute with one tap), shown as 🔊 on the clip; pick clips in a row and **Apply to all**
 - **Text** – titles and captions with colour, size, top / centre / bottom, optional dark box, and start / end time
 - **Filters** – Vivid · Warm · Cool · B&W · Vintage, plus brightness, contrast and saturation
 
@@ -71,7 +74,7 @@ app/src/main/java/com/harish/videoeditor/
 ```
 Project ──CompositionBuilder──▶ Composition ──Transformer──▶ cache file ──▶ Movies/Video Editor
   clips: trim, speed, rotate, fit to canvas      (GPU effects + hardware encoder)
-  song:  repeat / cut, volume, fades
+  songs: one track each — silence until its start, then its part, volume, fades
   whole: filter, frame rate, texts
 ```
 

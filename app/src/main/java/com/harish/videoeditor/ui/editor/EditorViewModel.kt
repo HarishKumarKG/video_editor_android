@@ -14,6 +14,7 @@ import com.harish.videoeditor.domain.model.Canvas
 import com.harish.videoeditor.domain.model.ExportOptions
 import com.harish.videoeditor.domain.model.Filter
 import com.harish.videoeditor.domain.model.FitMode
+import com.harish.videoeditor.domain.model.Music
 import com.harish.videoeditor.domain.model.Project
 import com.harish.videoeditor.domain.model.TextItem
 import com.harish.videoeditor.editor.PreviewPlayer
@@ -52,6 +53,10 @@ class EditorViewModel @Inject constructor(
     /** Index of the clip the clip tools act on. */
     val selected: StateFlow<Int> = _selected.asStateFlow()
 
+    private val _selectedSong = MutableStateFlow<Long?>(null)
+    /** The song selected on the timeline (then the toolbar shows song tools), or null. */
+    val selectedSong: StateFlow<Long?> = _selectedSong.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -60,6 +65,7 @@ class EditorViewModel @Inject constructor(
             project.filterNotNull().collect { p ->
                 preview.setProject(p)
                 _selected.value = _selected.value.coerceIn(0, (p.clips.size - 1).coerceAtLeast(0))
+                if (p.music.none { it.id == _selectedSong.value }) _selectedSong.value = null // deleted / undone
             }
         }
     }
@@ -70,6 +76,7 @@ class EditorViewModel @Inject constructor(
     fun select(i: Int) {
         val p = current ?: return
         if (i !in p.clips.indices) return
+        _selectedSong.value = null
         _selected.value = i
         preview.seekTo(Timeline.clipStartTime(p, i)) // show the start of the tapped clip
     }
@@ -155,19 +162,62 @@ class EditorViewModel @Inject constructor(
     fun setCanvas(canvas: Canvas) = session.edit { it.copy(canvas = canvas) }
     fun setFit(fit: FitMode) = session.edit { it.copy(fit = fit) }
     fun setFilter(filter: Filter) = session.edit { it.copy(filter = filter) }
-    fun setVideoVolume(volume: Float) = session.edit { it.copy(videoVolume = volume) }
+    /** The selected clip's own sound, 0–200%. */
+    fun setClipVolume(volume: Float) = session.edit {
+        Timeline.updateClip(it, index) { c -> c.copy(volume = volume.coerceIn(0f, Timeline.MAX_CLIP_VOLUME)) }
+    }
 
-    fun setMusic(uri: Uri) {
+    /** "Apply to all": every video clip gets this loudness. */
+    fun setAllVolumes(volume: Float) = session.edit { Timeline.setAllVolumes(it, volume) }
+
+    /** Adds a song to the music track, starting at the playhead. */
+    fun addSong(uri: Uri) {
+        val at = preview.timeMs.value
         viewModelScope.launch {
-            val music = mediaReader.readMusic(uri)
-            if (music == null) _messages.tryEmit("That song couldn't be opened")
-            else session.edit { it.copy(music = music.copy(volume = it.music?.volume ?: music.volume)) }
+            val song = mediaReader.readMusic(uri, session.newId())
+            if (song == null) _messages.tryEmit("That song couldn't be opened")
+            else {
+                session.edit { p -> p.copy(music = p.music + Timeline.placeSong(p, song, at)) }
+                _selectedSong.value = song.id // ready to move / cut right away
+            }
         }
     }
 
-    fun setMusicVolume(volume: Float) = session.edit { p -> p.copy(music = p.music?.copy(volume = volume)) }
-    fun setMusicFade(fade: Boolean) = session.edit { p -> p.copy(music = p.music?.copy(fade = fade)) }
-    fun removeMusic() = session.edit { it.copy(music = null) }
+    /** Saves changes made in the song editor (start, part of the song, volume, fade). */
+    fun saveSong(song: Music) =
+        session.edit { p -> p.copy(music = p.music.map { if (it.id == song.id) song else it }) }
+
+    fun deleteSong(id: Long) = session.edit { p -> p.copy(music = p.music.filterNot { it.id == id }) }
+
+    fun selectSong(id: Long?) {
+        _selectedSong.value = id
+    }
+
+    /** Cuts the selected song in two at the playhead. */
+    fun splitSong() {
+        val id = _selectedSong.value ?: return
+        val p = current ?: return
+        val result = Timeline.splitSong(p, id, preview.timeMs.value, session.newId())
+        if (result == null) _messages.tryEmit("Move the playhead inside the song (not right at its start or end) to split it")
+        else session.edit { result }
+    }
+
+    /** A copy of the selected song, placed right after it. */
+    fun duplicateSong() {
+        val id = _selectedSong.value ?: return
+        val newId = session.newId()
+        session.edit { Timeline.duplicateSong(it, id, newId) }
+        _selectedSong.value = newId
+    }
+
+    fun deleteSelectedSong() {
+        val id = _selectedSong.value ?: return
+        _selectedSong.value = null
+        deleteSong(id)
+    }
+
+    /** While dragging in the song editor: show / hear the video at that time. */
+    fun previewAt(timeMs: Long) = preview.seekTo(timeMs)
 
     /** A new text at the playhead, shown for 3 seconds. */
     fun newText(): TextItem {

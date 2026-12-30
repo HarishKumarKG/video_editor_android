@@ -7,15 +7,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,8 +23,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -38,60 +32,40 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.harish.videoeditor.R
 import com.harish.videoeditor.data.export.ExportState
-import com.harish.videoeditor.data.media.ThumbnailLoader
-import com.harish.videoeditor.domain.model.Clip
-import com.harish.videoeditor.domain.model.Project
+import com.harish.videoeditor.domain.model.Music
 import com.harish.videoeditor.domain.model.TextItem
-import com.harish.videoeditor.ui.common.formatSpeed
-import com.harish.videoeditor.ui.common.formatTime
+import com.harish.videoeditor.ui.common.formatTimeTenths
 import com.harish.videoeditor.ui.theme.BrandBackground
-import kotlin.math.roundToInt
 
 /** Which tool sheet is open. */
-private enum class Sheet { TRIM, PHOTO, SPEED, CANVAS, MUSIC, TEXT, FILTER, EXPORT }
+private enum class Sheet { TRIM, PHOTO, SPEED, VOLUME, CANVAS, MUSIC, TEXT, FILTER, EXPORT }
 
 /**
  * The editing screen:
  *   top:    back · Undo · Export
- *   middle: the preview (tap to play / pause) and the seek bar
- *   bottom: the clips in order (tap to select, long-press and drag to reorder, + to add more)
- *           and the tools
+ *   middle: the preview (tap to play / pause), play button and time
+ *   bottom: the timeline (songs over clips, scroll / pinch, tap to select, drag to move) and
+ *           the tools for what's selected
  */
 @Composable
 fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel()) {
@@ -106,11 +80,13 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
     val timeMs by viewModel.preview.timeMs.collectAsStateWithLifecycle()
     val isPlaying by viewModel.preview.isPlaying.collectAsStateWithLifecycle()
     val clipIndex by viewModel.preview.clipIndex.collectAsStateWithLifecycle()
+    val selectedSong by viewModel.selectedSong.collectAsStateWithLifecycle()
     val photo by viewModel.preview.photo.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var editingText by remember { mutableStateOf<TextItem?>(null) }
+    var editingSong by remember { mutableStateOf<Music?>(null) }
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
@@ -122,7 +98,7 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
         viewModel.addClips(uris)
     }
     val pickSong = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) viewModel.setMusic(uri)
+        if (uri != null) viewModel.addSong(uri)
     }
 
     BrandBackground(Modifier.fillMaxSize()) {
@@ -167,45 +143,64 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
                     .padding(horizontal = 12.dp)
             )
 
-            // ---------- seek bar
+            // ---------- play button and time
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
             ) {
+                Text(formatTimeTenths(timeMs), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
                 IconButton(onClick = viewModel.preview::togglePlay) {
                     Icon(
                         painterResource(if (isPlaying) R.drawable.baseline_pause_24 else R.drawable.baseline_play_arrow_24),
-                        if (isPlaying) "Pause" else "Play"
+                        if (isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(32.dp)
                     )
                 }
-                Text(formatTime(timeMs), style = MaterialTheme.typography.labelMedium)
-                Slider(
-                    value = if (project.durationMs > 0) timeMs.toFloat() / project.durationMs else 0f,
-                    onValueChange = { viewModel.preview.seekTo((it * project.durationMs).toLong()) },
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.tertiary,
-                        activeTrackColor = MaterialTheme.colorScheme.tertiary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 8.dp)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    formatTimeTenths(project.durationMs),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(formatTime(project.durationMs), style = MaterialTheme.typography.labelMedium)
             }
 
-            // ---------- clips
-            ClipStrip(
+            // ---------- timeline: songs, clips and the ruler on one scrolling, zoomable time scale
+            EditorTimeline(
                 project = project,
-                selected = selected,
+                timeMs = timeMs,
+                isPlaying = isPlaying,
+                selectedClip = selected,
+                selectedSongId = selectedSong,
                 thumbnails = viewModel.thumbnails,
-                onSelect = viewModel::select,
-                onMove = viewModel::moveClip,
-                onAdd = { addVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                onSeek = viewModel.preview::seekTo,
+                onUserScroll = viewModel.preview::pause,
+                onSelectClip = viewModel::select,
+                onMoveClip = viewModel::moveClip,
+                onSelectSong = { viewModel.preview.pause(); viewModel.selectSong(it) },
+                onSongChange = viewModel::saveSong,
+                onAdd = { addVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                onVideoVolume = { i -> viewModel.preview.pause(); viewModel.select(i); sheet = Sheet.VOLUME },
+                modifier = Modifier.padding(vertical = 6.dp)
             )
 
             // ---------- tools
             val selectedIsPhoto = project.clips.getOrNull(selected)?.isImage == true
-            Tools(
+            val song = project.music.firstOrNull { it.id == selectedSong }
+            if (song != null) SongTools(
+                onTool = { tool ->
+                    viewModel.preview.pause()
+                    when (tool) {
+                        SongTool.EDIT -> editingSong = song
+                        SongTool.SPLIT -> viewModel.splitSong()
+                        SongTool.COPY -> viewModel.duplicateSong()
+                        SongTool.DELETE -> viewModel.deleteSelectedSong()
+                        SongTool.DONE -> viewModel.selectSong(null)
+                    }
+                }
+            ) else Tools(
                 isPhoto = selectedIsPhoto,
                 onTool = { tool ->
                     viewModel.preview.pause()
@@ -213,6 +208,7 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
                         Tool.TRIM -> sheet = if (selectedIsPhoto) Sheet.PHOTO else Sheet.TRIM
                         Tool.SPLIT -> viewModel.split()
                         Tool.SPEED -> if (selectedIsPhoto) viewModel.setSpeed(1f) else sheet = Sheet.SPEED // photo: explains
+                        Tool.VOLUME -> sheet = Sheet.VOLUME
                         Tool.ROTATE -> viewModel.rotate()
                         Tool.FLIP -> viewModel.flip()
                         Tool.COPY -> viewModel.duplicate()
@@ -245,14 +241,21 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
             onDismiss = close
         )
         Sheet.SPEED -> if (clip != null) SpeedSheet(clip.speed, viewModel::setSpeed, close)
+        Sheet.VOLUME -> VolumeSheet(
+            project = project,
+            selected = selected,
+            thumbnails = viewModel.thumbnails,
+            onSelect = viewModel::select,
+            onVolume = viewModel::setClipVolume,
+            onApplyToAll = viewModel::setAllVolumes,
+            onDismiss = close
+        )
         Sheet.CANVAS -> CanvasSheet(project, viewModel::setCanvas, viewModel::setFit, close)
         Sheet.MUSIC -> MusicSheet(
             project = project,
-            onPickSong = { pickSong.launch("audio/*") },
-            onMusicVolume = viewModel::setMusicVolume,
-            onVideoVolume = viewModel::setVideoVolume,
-            onFade = viewModel::setMusicFade,
-            onRemove = viewModel::removeMusic,
+            onAddSong = { pickSong.launch("audio/*") },
+            onEditSong = { editingSong = it },
+            onDeleteSong = viewModel::deleteSong,
             onDismiss = close
         )
         Sheet.TEXT -> TextSheet(
@@ -265,6 +268,16 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
         Sheet.FILTER -> FilterSheet(project.filter, viewModel::setFilter, close)
         Sheet.EXPORT -> ExportSheet(project, onExport = { viewModel.export(it); close() }, onDismiss = close)
         null -> Unit
+    }
+
+    editingSong?.let { song ->
+        SongEditorDialog(
+            initial = song,
+            project = project,
+            onPreview = viewModel::previewAt,
+            onSave = { viewModel.saveSong(it); editingSong = null },
+            onDismiss = { editingSong = null }
+        )
     }
 
     editingText?.let { item ->
@@ -297,173 +310,13 @@ fun EditorScreen(onBack: () -> Unit, viewModel: EditorViewModel = hiltViewModel(
     )
 }
 
-// ---------------------------------------------------------------- clip strip
-
-/**
- * The clips in playing order. Tap to select; long-press and drag sideways to change the order:
- * the card lifts, the others slide out of its way, and it drops into the gap you let go at.
- */
-@Composable
-private fun ClipStrip(
-    project: Project,
-    selected: Int,
-    thumbnails: ThumbnailLoader,
-    onSelect: (Int) -> Unit,
-    onMove: (from: Int, to: Int) -> Unit,
-    onAdd: () -> Unit
-) {
-    val stepPx = with(LocalDensity.current) { CARD_STEP.toPx() }
-    val haptics = LocalHapticFeedback.current
-    var dragFrom by remember { mutableStateOf<Int?>(null) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    val lastIndex by rememberUpdatedState(project.clips.lastIndex)
-    val move by rememberUpdatedState(onMove)
-
-    // Where the dragged card would land if dropped now
-    fun targetOf(from: Int) = (from + (dragOffset / stepPx).roundToInt()).coerceIn(0, lastIndex)
-
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        userScrollEnabled = dragFrom == null, // the strip stays still while a card is dragged
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        itemsIndexed(project.clips, key = { _, c -> c.id }) { i, clip ->
-            val index by rememberUpdatedState(i)
-            val from = dragFrom
-            val target = from?.let(::targetOf)
-            // Cards between the old and new place slide one step to make room
-            val shift = when {
-                from == null || target == null || i == from -> 0f
-                from < target && i in (from + 1)..target -> -stepPx
-                from > target && i in target until from -> stepPx
-                else -> 0f
-            }
-            ClipCard(
-                clip = clip,
-                selected = i == selected,
-                lifted = i == from,
-                thumbnails = thumbnails,
-                modifier = Modifier
-                    .zIndex(if (i == from) 1f else 0f)
-                    .graphicsLayer {
-                        translationX = if (i == from) dragOffset else shift
-                        if (i == from) { scaleX = 1.1f; scaleY = 1.1f }
-                    },
-                dragModifier = Modifier.pointerInput(clip.id) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            dragFrom = index
-                            dragOffset = 0f
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            dragOffset += amount.x
-                        },
-                        onDragEnd = {
-                            val start = dragFrom
-                            if (start != null) {
-                                val end = targetOf(start)
-                                if (end != start) move(start, end)
-                            }
-                            dragFrom = null
-                            dragOffset = 0f
-                        },
-                        onDragCancel = {
-                            dragFrom = null
-                            dragOffset = 0f
-                        }
-                    )
-                },
-                onClick = { onSelect(i) }
-            )
-        }
-        item(key = "add") {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(onClick = onAdd)
-            ) {
-                Icon(painterResource(R.drawable.baseline_add_24), "Add videos", tint = MaterialTheme.colorScheme.tertiary)
-            }
-        }
-    }
-}
-
-/** Width of one card plus the gap after it: how far a dragged card moves per place. */
-private val CARD_STEP = 80.dp
-
-@Composable
-private fun ClipCard(
-    clip: Clip,
-    selected: Boolean,
-    lifted: Boolean,
-    thumbnails: ThumbnailLoader,
-    modifier: Modifier,
-    dragModifier: Modifier,
-    onClick: () -> Unit
-) {
-    val sizePx = with(LocalDensity.current) { 72.dp.roundToPx() }
-    val frame by produceState<android.graphics.Bitmap?>(null, clip.uri, clip.startMs) {
-        value = if (clip.isImage) thumbnails.frame(clip.uri, 0, sizePx, isImage = true)
-        else thumbnails.frame(clip.uri, clip.startMs + 500, sizePx)
-    }
-    Column(modifier.padding(end = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .shadow(if (lifted) 12.dp else 0.dp, RoundedCornerShape(12.dp))
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black)
-                .border(
-                    if (selected || lifted) 3.dp else 0.dp,
-                    if (selected || lifted) MaterialTheme.colorScheme.tertiary else Color.Transparent,
-                    RoundedCornerShape(12.dp)
-                )
-                .then(dragModifier)
-                .clickable(onClick = onClick)
-        ) {
-            frame?.let {
-                Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            }
-            if (clip.isImage) {
-                Icon(
-                    painterResource(R.drawable.baseline_photo_24),
-                    contentDescription = "Photo",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(4.dp)
-                        .size(16.dp)
-                )
-            }
-            if (clip.speed != 1f) {
-                Text(
-                    formatSpeed(clip.speed),
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 4.dp)
-                )
-            }
-        }
-        Text(formatTime(clip.playMs), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 2.dp))
-    }
-}
-
 // ---------------------------------------------------------------- tools
 
 private enum class Tool(val label: String, val icon: Int) {
     TRIM("Trim", R.drawable.baseline_crop_24),
     SPLIT("Split", R.drawable.baseline_content_cut_24),
     SPEED("Speed", R.drawable.baseline_speed_24),
+    VOLUME("Volume", R.drawable.baseline_volume_up_24),
     ROTATE("Rotate", R.drawable.baseline_rotate_right_24),
     FLIP("Flip", R.drawable.baseline_flip_24),
     COPY("Copy", R.drawable.baseline_content_copy_24),
@@ -506,10 +359,52 @@ private fun Tools(isPhoto: Boolean, onTool: (Tool) -> Unit) {
                     .clickable { onTool(tool) }
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                val dimmed = isPhoto && tool == Tool.SPEED
+                val dimmed = isPhoto && (tool == Tool.SPEED || tool == Tool.VOLUME)
                 val color = if (dimmed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else MaterialTheme.colorScheme.onSurface
                 Icon(painterResource(if (isPhoto && tool == Tool.TRIM) R.drawable.baseline_timer_24 else tool.icon), null, tint = color)
                 Text(if (isPhoto && tool == Tool.TRIM) "Duration" else tool.label, style = MaterialTheme.typography.labelSmall, color = color)
+            }
+        }
+    }
+}
+
+/** Tools for the song selected on the timeline. */
+private enum class SongTool(val label: String, val icon: Int) {
+    EDIT("Edit", R.drawable.baseline_tune_24),
+    SPLIT("Split", R.drawable.baseline_content_cut_24),
+    COPY("Copy", R.drawable.baseline_content_copy_24),
+    DELETE("Delete", R.drawable.baseline_delete_24),
+    DONE("Done", R.drawable.baseline_check_24)
+}
+
+/** Edit (start, part, volume, fade) · Split at the playhead · Copy · Delete · Done (back to clip tools). */
+@Composable
+private fun SongTools(onTool: (SongTool) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painterResource(R.drawable.baseline_music_note_24), null,
+            tint = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        SongTool.entries.forEach { tool ->
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onTool(tool) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    painterResource(tool.icon), null,
+                    tint = if (tool == SongTool.DONE) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
+                )
+                Text(tool.label, style = MaterialTheme.typography.labelSmall)
             }
         }
     }

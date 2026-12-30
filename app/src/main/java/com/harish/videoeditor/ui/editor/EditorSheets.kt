@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +50,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import com.harish.videoeditor.data.media.ThumbnailLoader
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.harish.videoeditor.R
 import com.harish.videoeditor.domain.edit.Timeline
 import com.harish.videoeditor.domain.model.Canvas
@@ -59,6 +69,7 @@ import com.harish.videoeditor.domain.model.Filter
 import com.harish.videoeditor.domain.model.FilterPreset
 import com.harish.videoeditor.domain.model.FitMode
 import com.harish.videoeditor.domain.model.FrameRate
+import com.harish.videoeditor.domain.model.Music
 import com.harish.videoeditor.domain.model.Project
 import com.harish.videoeditor.ui.common.formatSize
 import com.harish.videoeditor.ui.common.formatSpeed
@@ -230,69 +241,247 @@ fun CanvasSheet(project: Project, onCanvas: (Canvas) -> Unit, onFit: (FitMode) -
 
 // ---------------------------------------------------------------- music & volume
 
+/**
+ * The music track: every song, where it plays in the video, tap one to change it.
+ * Below that, the volume of the clips' own sound.
+ */
 @Composable
 fun MusicSheet(
     project: Project,
-    onPickSong: () -> Unit,
-    onMusicVolume: (Float) -> Unit,
-    onVideoVolume: (Float) -> Unit,
-    onFade: (Boolean) -> Unit,
-    onRemove: () -> Unit,
+    onAddSong: () -> Unit,
+    onEditSong: (Music) -> Unit,
+    onDeleteSong: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val music = project.music
-    // Sliders move freely; the edit (and its Undo step) is saved when you let go
-    var videoVolume by remember { mutableFloatStateOf(project.videoVolume) }
-    var musicVolume by remember(music?.uri) { mutableFloatStateOf(music?.volume ?: 0.8f) }
-    ToolSheet("Music & sound", onDismiss) {
-        SectionLabel("Song")
-        if (music == null) {
-            OutlinedButton(onClick = onPickSong) {
-                Icon(painterResource(R.drawable.baseline_music_note_24), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Add a song from the phone")
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    ToolSheet("Music", onDismiss) {
+        SectionLabel("Songs")
+        if (project.music.isEmpty()) {
+            Text(
+                "Add songs from the phone. Each starts at the playhead; you can move it, cut it, and add more. Songs that overlap play together.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        project.music.sortedBy { it.startMs }.forEach { song ->
+            val plays = Timeline.songPlayMs(project, song)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onEditSong(song) }
+                    .padding(vertical = 6.dp)
+            ) {
                 Icon(painterResource(R.drawable.baseline_music_note_24), null, tint = MaterialTheme.colorScheme.tertiary)
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(music.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(song.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     Text(
-                        if (music.durationMs < project.durationMs) "${formatTime(music.durationMs)} · repeats to fill the video"
-                        else formatTime(music.durationMs),
+                        if (plays > 0) "Plays ${formatTime(song.startMs)} – ${formatTime(song.startMs + plays)} · ${(song.volume * 100).toInt()}%"
+                        else "Starts after the video ends: move it earlier",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (plays > 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
                     )
                 }
-                TextButton(onClick = onPickSong) { Text("Change") }
-                IconButton(onClick = onRemove) { Icon(painterResource(R.drawable.baseline_delete_24), "Remove song") }
-            }
-            SectionLabel("Song volume ${(musicVolume * 100).toInt()}%")
-            Slider(
-                value = musicVolume,
-                onValueChange = { musicVolume = it },
-                onValueChangeFinished = { onMusicVolume(musicVolume) },
-                colors = accentSlider()
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Fade in and out", Modifier.weight(1f))
-                Switch(
-                    checked = music.fade,
-                    onCheckedChange = onFade,
-                    colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.tertiary)
-                )
+                IconButton(onClick = { onDeleteSong(song.id) }) {
+                    Icon(painterResource(R.drawable.baseline_delete_24), "Remove song")
+                }
             }
         }
-        SectionLabel(if (videoVolume == 0f) "Video's own sound: muted" else "Video's own sound ${(videoVolume * 100).toInt()}%")
-        Slider(
-            value = videoVolume,
-            onValueChange = { videoVolume = it },
-            onValueChangeFinished = { onVideoVolume(videoVolume) },
-            colors = accentSlider()
+        OutlinedButton(onClick = onAddSong, modifier = Modifier.padding(top = 4.dp)) {
+            Icon(painterResource(R.drawable.baseline_add_24), null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Add a song at the playhead")
+        }
+        Text(
+            "The clips' own sound is set per clip with the Volume tool (or tap 🔊 on a clip).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 12.dp)
         )
         DoneButton(onDismiss)
     }
+}
+
+// ---------------------------------------------------------------- clip volume
+
+/**
+ * Each clip's own sound, 0–200%. Pick a clip in the row (photos have no sound and are greyed),
+ * slide, or tap the speaker to mute / unmute. "Apply to all" gives every clip this volume.
+ * Above 100% the export is louder; the preview can only play up to 100%.
+ */
+@Composable
+fun VolumeSheet(
+    project: Project,
+    selected: Int,
+    thumbnails: ThumbnailLoader,
+    onSelect: (Int) -> Unit,
+    onVolume: (Float) -> Unit,
+    onApplyToAll: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clip = project.clips.getOrNull(selected)
+    // The slider moves freely; the edit (and its Undo step) is saved when you let go
+    var volume by remember(clip?.id) { mutableFloatStateOf(clip?.volume ?: 1f) }
+    ToolSheet("Volume", onDismiss) {
+        if (clip == null || clip.isImage) {
+            Text(
+                "Photos have no sound. Pick a video below.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    volume = if (volume == 0f) 1f else 0f
+                    onVolume(volume)
+                }) {
+                    Icon(
+                        painterResource(if (volume == 0f) R.drawable.baseline_volume_off_24 else R.drawable.baseline_volume_up_24),
+                        if (volume == 0f) "Unmute" else "Mute",
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                Slider(
+                    value = volume,
+                    onValueChange = { volume = (Math.round(it * 20) / 20f) }, // 5% steps
+                    onValueChangeFinished = { onVolume(volume) },
+                    valueRange = 0f..Timeline.MAX_CLIP_VOLUME,
+                    colors = accentSlider(),
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "${(volume * 100).toInt()}%",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(52.dp).padding(start = 8.dp)
+                )
+            }
+            if (volume > 1f) {
+                Text(
+                    "Above 100% is louder in the exported video (the preview plays at 100%).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        // Clips to choose from
+        Row(
+            Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 12.dp)
+        ) {
+            project.clips.forEachIndexed { i, c ->
+                VolumeClipThumb(c, i == selected, thumbnails) { if (!c.isImage) onSelect(i) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            TextButton(onClick = { onApplyToAll(volume) }, enabled = clip != null && !clip.isImage) {
+                Icon(painterResource(R.drawable.baseline_done_all_24), null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Apply ${(volume * 100).toInt()}% to all clips")
+            }
+        }
+        DoneButton(onDismiss)
+    }
+}
+
+@Composable
+private fun VolumeClipThumb(clip: Clip, selected: Boolean, thumbnails: ThumbnailLoader, onClick: () -> Unit) {
+    val sizePx = with(LocalDensity.current) { 64.dp.roundToPx() }
+    val frame by produceState<android.graphics.Bitmap?>(null, clip.uri, clip.startMs) {
+        value = thumbnails.frame(clip.uri, if (clip.isImage) 0 else clip.startMs + 500, sizePx, isImage = clip.isImage)
+    }
+    Box(
+        modifier = Modifier
+            .padding(end = 8.dp)
+            .size(64.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.Black)
+            .border(
+                if (selected) 3.dp else 0.dp,
+                if (selected) MaterialTheme.colorScheme.tertiary else Color.Transparent,
+                RoundedCornerShape(10.dp)
+            )
+            .graphicsLayer { alpha = if (clip.isImage) 0.4f else 1f }
+            .clickable(onClick = onClick)
+    ) {
+        frame?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        Text(
+            if (clip.isImage) "🖼" else if (clip.volume == 0f) "🔇" else "${(clip.volume * 100).toInt()}%",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(3.dp)
+                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                .padding(horizontal = 3.dp)
+        )
+    }
+}
+
+/**
+ * Change one song: where it starts in the video, which part of the song plays, volume, fade.
+ * Moving "Starts at" jumps the preview there, so you can line the song up with the picture.
+ */
+@Composable
+fun SongEditorDialog(
+    initial: Music,
+    project: Project,
+    onPreview: (Long) -> Unit,
+    onSave: (Music) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var song by remember(initial.id) { mutableStateOf(initial) }
+    val videoMs = project.durationMs.coerceAtLeast(1).toFloat()
+    val plays = Timeline.songPlayMs(project, song)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(song.name, maxLines = 1) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SectionLabel("Starts at ${formatTime(song.startMs)} in the video")
+                Slider(
+                    value = song.startMs.toFloat().coerceIn(0f, videoMs),
+                    onValueChange = { song = song.copy(startMs = it.toLong()) },
+                    onValueChangeFinished = { onPreview(song.startMs) },
+                    valueRange = 0f..videoMs,
+                    colors = accentSlider()
+                )
+                SectionLabel("Part of the song ${formatTime(song.trimStartMs)} – ${formatTime(song.trimEndMs)}")
+                RangeSlider(
+                    value = song.trimStartMs.toFloat()..song.trimEndMs.toFloat(),
+                    onValueChange = { r -> song = Timeline.trimSong(song, r.start.toLong(), r.endInclusive.toLong()) },
+                    valueRange = 0f..song.durationMs.toFloat().coerceAtLeast(1f),
+                    colors = accentSlider()
+                )
+                Text(
+                    if (plays > 0) "Plays ${formatTime(song.startMs)} → ${formatTime(song.startMs + plays)}" +
+                        if (plays < song.lengthMs) " (cut where the video ends)" else ""
+                    else "Starts after the video ends",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SectionLabel("Volume ${(song.volume * 100).toInt()}%")
+                Slider(
+                    value = song.volume,
+                    onValueChange = { song = song.copy(volume = it) },
+                    colors = accentSlider()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Fade in and out", Modifier.weight(1f))
+                    Switch(
+                        checked = song.fade,
+                        onCheckedChange = { song = song.copy(fade = it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.tertiary)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(song) }) { Text("Save", color = MaterialTheme.colorScheme.tertiary) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 // ---------------------------------------------------------------- filter

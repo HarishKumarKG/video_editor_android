@@ -19,25 +19,27 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Plays the project while you edit, without making a file.
  *
  * The clips go into ExoPlayer as a playlist, each cut to its trim. Speed is switched as each
- * clip starts, the song plays in a second player kept in step, and the colour filter runs
+ * clip starts, each song plays in its own small player kept in step, and the colour filter runs
  * live on the GPU (the same effects the export uses). Canvas, rotation and texts are drawn
  * by the screen on top.
  *
  * "Time" here is the finished video's time (after speed changes), like everywhere else.
  */
-class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
+class PreviewPlayer(private val context: Context, private val scope: CoroutineScope) {
 
     val player: ExoPlayer = ExoPlayer.Builder(context).build()
-    private val music: ExoPlayer = ExoPlayer.Builder(context).build().apply { repeatMode = Player.REPEAT_MODE_ONE }
+    /** One small player per song on the music track, started and stopped as the playhead passes. */
+    private val songPlayers = HashMap<Long, ExoPlayer>()
+    private val songUris = HashMap<Long, String>()
 
     private var project = Project()
     private var clipKeys: List<String> = emptyList()
-    private var musicUri: String? = null
     private var filter = Filter()
     private var effectsOn = false
 
@@ -74,7 +76,7 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _isPlaying.value = isPlaying
-                if (isPlaying) music.play() else music.pause()
+                syncSongs(force = true)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -88,6 +90,7 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
         scope.launch {
             while (isActive) {
                 if (player.isPlaying) _timeMs.value = currentTime()
+                syncSongs(force = false)
                 delay(50)
             }
         }
@@ -127,19 +130,8 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
             if (p.clips.isNotEmpty()) seekTo(keepTime.coerceAtMost((p.durationMs - 1).coerceAtLeast(0)))
         }
         applySpeed()
-        player.volume = p.videoVolume
 
-        val song = p.music
-        if (song?.uri != musicUri) {
-            musicUri = song?.uri
-            if (song == null) music.clearMediaItems()
-            else {
-                music.setMediaItem(MediaItem.fromUri(Uri.parse(song.uri)))
-                music.prepare()
-                syncMusic()
-            }
-        }
-        music.volume = song?.volume ?: 0f
+        updateSongPlayers(p)
 
         if (p.filter != filter) {
             filter = p.filter
@@ -169,12 +161,13 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
         _timeMs.value = timeMs
         _clipIndex.value = pos.clipIndex
         applySpeed()
-        syncMusic()
+        syncSongs(force = true)
     }
 
     fun release() {
         player.release()
-        music.release()
+        songPlayers.values.forEach { it.release() }
+        songPlayers.clear()
     }
 
     private fun currentTime(): Long {
@@ -183,14 +176,51 @@ class PreviewPlayer(context: Context, private val scope: CoroutineScope) {
         return Timeline.clipStartTime(project, index) + (player.currentPosition / clip.speed).toLong()
     }
 
+    /** Speed and loudness of the clip playing now (each clip has its own). */
     private fun applySpeed() {
         val clip = project.clips.getOrNull(player.currentMediaItemIndex) ?: return
         if (player.playbackParameters.speed != clip.speed) player.playbackParameters = PlaybackParameters(clip.speed)
+        // The phone's player stops at 100%; above that the preview plays at 100%, the export is louder
+        player.volume = clip.volume.coerceIn(0f, 1f)
     }
 
-    /** Puts the song at the matching spot (it repeats, so the spot wraps around). */
-    private fun syncMusic() {
-        val song = project.music ?: return
-        if (song.durationMs > 0) music.seekTo(_timeMs.value % song.durationMs)
+    /** A player for each song (new songs get one, removed songs give theirs back). */
+    private fun updateSongPlayers(p: Project) {
+        val ids = p.music.map { it.id }.toSet()
+        songPlayers.keys.filter { it !in ids }.forEach { id ->
+            songPlayers.remove(id)?.release()
+            songUris.remove(id)
+        }
+        p.music.forEach { song ->
+            val sp = songPlayers.getOrPut(song.id) { ExoPlayer.Builder(context).build() }
+            if (songUris[song.id] != song.uri) {
+                songUris[song.id] = song.uri
+                sp.setMediaItem(MediaItem.fromUri(Uri.parse(song.uri)))
+                sp.prepare()
+            }
+            sp.volume = song.volume
+        }
+        syncSongs(force = true)
+    }
+
+    /**
+     * Keeps every song in step with the video: playing (at the right spot) while the playhead is
+     * inside it, paused otherwise. Small drifts are ignored; more than 0.3 s is corrected.
+     */
+    private fun syncSongs(force: Boolean) {
+        val time = _timeMs.value
+        val playing = player.isPlaying
+        project.music.forEach { song ->
+            val sp = songPlayers[song.id] ?: return@forEach
+            val at = Timeline.songPositionAt(project, song, time)
+            if (at != null && playing) {
+                val drifted = sp.isPlaying && abs(sp.currentPosition - at) > 300
+                if (force || !sp.playWhenReady || drifted) sp.seekTo(at)
+                sp.play()
+            } else {
+                if (sp.playWhenReady) sp.pause()
+                if (force) sp.seekTo(at ?: song.trimStartMs)
+            }
+        }
     }
 }
